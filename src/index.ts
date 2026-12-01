@@ -26,27 +26,34 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
-    RESOURCE_TYPES,
+    anyLanguageTitlesQuery,
+    caseNumberCelexCandidates,
+    searchByCelexListQuery,
+    rawRowLimit,
     searchByCelexQuery,
     searchByDateRangeQuery,
     searchCjeuByEcliQuery,
     searchCjeuQuery,
+    typeFamilyUris,
 } from "./queries.js";
 import {
     buildCitations,
-    buildGdprhubCitations,
-    formatGdprhubRows,
+    applyAnyLanguageTitles,
+    dedupeRows,
+    type MergedRow,
+    formatGdprhubHits,
     formatRows,
-    type GdprhubSearchResponse,
+    GDPRHUB_LICENSE,
+    gdprhubPageUrl,
     type SparqlResponse,
 } from "./format.js";
+import { searchGdprhub } from "./gdprhub.js";
 
 // ---------------------------------------------------------------------------
 // HTTP clients
 // ---------------------------------------------------------------------------
 
 const SPARQL_ENDPOINT = "https://publications.europa.eu/webapi/rdf/sparql";
-const GDPRHUB_API = "https://gdprhub.eu/api.php";
 const HTTP_TIMEOUT_MS = 30000;
 
 async function runSparql(query: string): Promise<SparqlResponse> {
@@ -72,42 +79,33 @@ async function runSparql(query: string): Promise<SparqlResponse> {
                 `SPARQL endpoint returned HTTP ${res.status} ${res.statusText}`,
             );
         }
-        return (await res.json()) as SparqlResponse;
+        const json = (await res.json()) as SparqlResponse;
+        // Virtuoso "anytime query": po przekroczeniu timeoutu zwraca HTTP 206
+        // i CZESCIOWY wynik (x-sql-state S1TAT). Wczesniej traktowane jak pelny.
+        if (res.status === 206 || /S1TAT/.test(res.headers.get("x-sql-state") ?? "")) {
+            json.incomplete = true;
+        }
+        return json;
     } finally {
         clearTimeout(timer);
     }
 }
 
-async function runGdprhubSearch(
-    query: string,
-    limit: number,
-): Promise<GdprhubSearchResponse> {
-    const params = new URLSearchParams({
-        action: "query",
-        list: "search",
-        srsearch: query,
-        srlimit: String(limit),
-        format: "json",
-    });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS + 5000);
+const INCOMPLETE_NOTE =
+    "\n[uwaga] Endpoint Cellar przerwal zapytanie po limicie czasu i zwrocil NIEPELNY " +
+    "wynik (HTTP 206). Brak trafienia nie oznacza braku dokumentu - zawez zakres dat " +
+    "lub typ dokumentu, albo uzyj search_by_celex / search_cjeu_by_ecli.";
+
+// Brak tytulu w lang i ENG -> drugi przebieg po tytul w dowolnym jezyku.
+// Blad drugiego przebiegu nie psuje wyniku (tytul zostaje pusty).
+async function fillMissingTitles(rows: MergedRow[]): Promise<MergedRow[]> {
+    const missing = rows.filter((r) => !r.title && r.celex).map((r) => r.celex!);
+    if (missing.length === 0) return rows;
     try {
-        const res = await fetch(`${GDPRHUB_API}?${params.toString()}`, {
-            headers: {
-                Accept: "application/json",
-                "User-Agent":
-                    "mcp-eu-sparql (https://github.com/matematicsolutions/mcp-eu-sparql)",
-            },
-            signal: controller.signal,
-        });
-        if (!res.ok) {
-            throw new Error(
-                `GDPRhub API returned HTTP ${res.status} ${res.statusText}`,
-            );
-        }
-        return (await res.json()) as GdprhubSearchResponse;
-    } finally {
-        clearTimeout(timer);
+        const data = await runSparql(anyLanguageTitlesQuery(missing));
+        return applyAnyLanguageTitles(rows, data.results.bindings);
+    } catch {
+        return rows;
     }
 }
 
@@ -126,19 +124,19 @@ const INSTRUCTIONS = `Ten serwer MCP odpytuje oficjalny endpoint SPARQL Publicat
 2. \`search_cjeu_by_ecli\` - jesli znasz ECLI orzeczenia CJEU (np. ECLI:EU:C:2020:559 = Schrems II). Zwraca CELEX, date, tytul (strony + sygnatura + slowa kluczowe).
 
 ### Przeglad legislacji w okresie
-3. \`search_by_date_range\` - akty UE z zakresu dat. Opcjonalnie filtruj typ (REG/DIR/DEC/RECO/OPIN). Maks 50 wynikow.
+3. \`search_by_date_range\` - akty UE z zakresu dat. Opcjonalnie filtruj typ (REG/DIR/DEC/RECO/OPIN; REG obejmuje tez rozporzadzenia wykonawcze i delegowane, analogicznie DIR/DEC). Wyniki sa deduplikowane po CELEX; sprostowania (CORRIGENDUM) sa domyslnie POMIJANE - \`include_corrigenda=true\` je dolacza (oznaczone "CORRIGENDUM (sprostowanie do ...)"). Maks 50 wynikow.
 
 ### Orzecznictwo CJEU
 4. \`search_cjeu\` - orzeczenia Trybunalu Sprawiedliwosci UE: wyroki (JUDG, 34 tys.), postanowienia (ORDER, 8 tys.), opinie rzecznikow generalnych (OPIN_AG, 14 tys.). Opcjonalny zakres dat, typ dokumentu i \`query\` (keyword w tytule - tytul CJEU zawiera strony, sygnature i slowa kluczowe wyroku). Format CELEX dla CJEU: 6 + rok + kod (CJ=wyrok C, CO=postanowienie, CC=opinia AG) + nr sprawy (np. 62018CJ0311).
 
 ### Decyzje krajowych DPA (RODO w praktyce panstw czlonkowskich)
-5. \`search_gdprhub\` - pelnotekstowe wyszukiwanie w GDPRhub (gdprhub.eu, projekt noyb) - decyzje krajowych organow ochrony danych z calej UE + komentarze do artykulow RODO. UWAGA licencja tresci: CC BY-NC-SA 4.0 (niekomercyjna, share-alike) - kazda citation niesie pole \`license\` - przy wykorzystaniu tresci (nie samego linku) uprzedz uzytkownika o ograniczeniu NC.
+5. \`search_gdprhub\` - wyszukiwanie w GDPRhub (gdprhub.eu, projekt noyb) - decyzje krajowych organow ochrony danych z calej UE + komentarze do artykulow RODO. UWAGA licencja tresci: CC BY-NC-SA 4.0 (niekomercyjna, share-alike) - kazda citation niesie pole \`license\` - przy wykorzystaniu tresci (nie samego linku) uprzedz uzytkownika o ograniczeniu NC. UWAGA: indeks pelnotekstowy GDPRhub jest obecnie (2026-12) praktycznie pusty po stronie serwisu - tool uzupelnia wyniki dopasowaniem po TYTULACH stron (organ, sygnatura, strony) i KATEGORIACH ("Article 33 GDPR", "UODO (Poland)"); pole \`match\` w citation mowi, skad wynik. Szukaj nazwami stron/organow/sygnaturami ("Schrems", "UODO", "C-311/18", "Article 33"), nie opisowo.
 
 ## Twarde ograniczenia
 
 - **CELEX/ECLI kluczowe dla cytowalnosci** - odpowiedzi Cellar zawieraja CELEX (i ECLI dla case-law) w \`structuredContent.citations\`. Bez identyfikatora brak cytowalnosci.
-- **Wielojezycznosc 24 jezyki UE** - default jezyk POL. Parametr \`lang\` (POL/ENG/FRA/DEU). Polskie tytuly nie zawsze sa - fallback na ENG dla CJEU jesli brak.
-- **Stateless** - kazde wywolanie idzie do zrodla live. NIE cachuj wynikow (akty konsoliduja sie / status sie zmienia).
+- **Wielojezycznosc 24 jezyki UE** - default jezyk POL. Parametr \`lang\` (POL/ENG/FRA/DEU). Gdy brak tytulu w zadanym jezyku, zwracany jest tytul angielski z adnotacja "[EN - brak tytulu w POL]" (w citation: \`title_language: "ENG"\`).
+- **Stateless** - kazde wywolanie idzie do zrodla live. NIE cachuj wynikow (akty konsoliduja sie / status sie zmienia). Jedyny wyjatek wewnatrz serwera: lista tytulow GDPRhub (indeks do dopasowania, 6 h w pamieci procesu).
 - **Bez scrapingu** - Cellar przez oficjalny SPARQL endpoint, GDPRhub przez oficjalne API MediaWiki.
 - **\`structuredContent.citations\`**: title, url, celex?, ecli?, publication_date?, document_type?, snippet?, license?. Cytuj te citations w odpowiedzi koncowej.
 
@@ -201,8 +199,10 @@ const TOOLS = [
         description:
             "Znajdz akty prawne UE z zakresu dat (po dacie dokumentu). " +
             "Opcjonalnie filtruj po typie (REG=rozporzadzenie, DIR=dyrektywa, " +
-            "DEC=decyzja, RECO=zalecenie, OPIN=opinia). Maks. 50 wynikow na zapytanie. " +
-            "Uzyteczne do przegladu aktow z konkretnego okresu legislacyjnego.",
+            "DEC=decyzja, RECO=zalecenie, OPIN=opinia; REG/DIR/DEC obejmuja tez akty " +
+            "wykonawcze i delegowane). Wyniki deduplikowane po CELEX, z tytulem w jezyku " +
+            "lang (fallback EN). Sprostowania (CORRIGENDUM) domyslnie pomijane - " +
+            "include_corrigenda=true je dolacza. Maks. 50 wynikow na zapytanie.",
         inputSchema: {
             type: "object",
             properties: {
@@ -232,6 +232,11 @@ const TOOLS = [
                         "Maks. liczba wynikow (1-50). Domyslnie 20.",
                     minimum: 1,
                     maximum: 50,
+                },
+                include_corrigenda: {
+                    type: "boolean",
+                    description:
+                        "true = dolacz sprostowania (CORRIGENDUM), oznaczone w wynikach. Domyslnie false.",
                 },
             },
             required: ["date_from", "date_to"],
@@ -312,17 +317,19 @@ const TOOLS = [
         name: "search_gdprhub",
         annotations: READ_ONLY_ANNOTATIONS,
         description:
-            "Pelnotekstowe wyszukiwanie w GDPRhub (gdprhub.eu) - wiki projektu noyb " +
-            "agregujaca decyzje krajowych organow ochrony danych (DPA) z calej UE " +
-            "oraz komentarze do artykulow RODO. Zwraca tytul, snippet i URL strony. " +
-            "Licencja tresci: CC BY-NC-SA 4.0 (pole license w kazdej citation).",
+            "Wyszukiwanie w GDPRhub (gdprhub.eu) - wiki projektu noyb agregujaca " +
+            "decyzje krajowych organow ochrony danych (DPA) z calej UE oraz komentarze " +
+            "do artykulow RODO. Pelny tekst (gdy indeks GDPRhub dziala) + dopasowanie " +
+            "po tytulach stron (organ, sygnatura, strony sprawy) + kategorie " +
+            "('Article 33 GDPR', 'UODO (Poland)'). Zwraca tytul, opis, URL i rodzaj " +
+            "dopasowania (match). Licencja tresci: CC BY-NC-SA 4.0 (pole license).",
         inputSchema: {
             type: "object",
             properties: {
                 query: {
                     type: "string",
                     description:
-                        "Zapytanie pelnotekstowe, np. 'Schrems', 'UODO fine', 'Article 33 notification'.",
+                        "Nazwa strony/organu, sygnatura lub artykul RODO, np. 'Schrems', 'C-311/18', 'UODO', 'Article 33'.",
                 },
                 limit: {
                     type: "number",
@@ -354,7 +361,7 @@ function errorResult(text: string, code: ErrorCode) {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const server = new Server(
-    { name: "mcp-eu-sparql", version: "1.2.1" },
+    { name: "mcp-eu-sparql", version: "1.3.0" },
     { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
 );
 
@@ -378,17 +385,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 if (!a.celex || typeof a.celex !== "string") {
                     return errorResult("parametr 'celex' jest wymagany (string).", "missing_arg");
                 }
-                const sparql = searchByCelexQuery(a.celex, lang);
+                const sparql = searchByCelexQuery(a.celex.trim(), lang);
                 const data = await runSparql(sparql);
-                const rows = data.results.bindings;
-                const text = formatRows(
+                const rows = await fillMissingTitles(dedupeRows(data.results.bindings).slice(0, 1));
+                let text = formatRows(
                     rows,
                     `Wynik search_by_celex(celex="${a.celex}", lang=${lang}):`,
+                    lang,
                 );
+                if (data.incomplete) text += INCOMPLETE_NOTE;
                 return {
                     content: [{ type: "text", text }],
                     structuredContent: {
                         citations: buildCitations(rows, lang),
+                        ...(data.incomplete && { incomplete: true }),
                     },
                 };
             }
@@ -416,9 +426,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 }
                 const typeShort =
                     typeof a.document_type === "string" ? a.document_type : null;
-                const typeUri = typeShort
-                    ? (RESOURCE_TYPES[typeShort] ?? null)
-                    : null;
+                const typeUris = typeShort ? typeFamilyUris(typeShort) : null;
+                const includeCorr = a.include_corrigenda === true;
                 const limit =
                     typeof a.limit === "number"
                         ? Math.min(50, Math.max(1, Math.floor(a.limit)))
@@ -426,20 +435,28 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 const sparql = searchByDateRangeQuery(
                     dateFrom,
                     dateTo,
-                    typeUri,
+                    typeUris,
                     lang,
                     limit,
+                    includeCorr,
                 );
                 const data = await runSparql(sparql);
-                const rows = data.results.bindings;
-                const text = formatRows(
+                const raw = data.results.bindings;
+                const rows = await fillMissingTitles(dedupeRows(raw).slice(0, limit));
+                let text = formatRows(
                     rows,
-                    `Wynik search_by_date_range(${dateFrom}..${dateTo}, type=${typeShort ?? "ALL"}, lang=${lang}):`,
+                    `Wynik search_by_date_range(${dateFrom}..${dateTo}, type=${typeShort ?? "ALL"}, corrigenda=${includeCorr}, lang=${lang}):`,
+                    lang,
                 );
+                if (data.incomplete) text += INCOMPLETE_NOTE;
+                if (raw.length >= rawRowLimit(limit) && rows.length < limit) {
+                    text += `\n[uwaga] Zakres dat zawiera wiecej dokumentow niz pobrano - zawez daty lub dodaj document_type.`;
+                }
                 return {
                     content: [{ type: "text", text }],
                     structuredContent: {
                         citations: buildCitations(rows, lang),
+                        ...(data.incomplete && { incomplete: true }),
                     },
                 };
             }
@@ -477,24 +494,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     typeof a.limit === "number"
                         ? Math.min(50, Math.max(1, Math.floor(a.limit)))
                         : 20;
-                const sparql = searchCjeuQuery(
-                    dateFrom,
-                    dateTo,
-                    docType,
-                    keyword,
-                    lang,
-                    limit,
-                );
+                // Sygnatura sprawy (C-80/11) -> bezposredni lookup po CELEX.
+                const caseCelex = keyword
+                    ? caseNumberCelexCandidates(keyword, docType)
+                    : null;
+                const sparql = caseCelex
+                    ? searchByCelexListQuery(caseCelex, lang)
+                    : searchCjeuQuery(
+                          dateFrom,
+                          dateTo,
+                          docType,
+                          keyword,
+                          lang,
+                          limit,
+                      );
                 const data = await runSparql(sparql);
-                const rows = data.results.bindings;
-                const text = formatRows(
+                const rows = await fillMissingTitles(dedupeRows(data.results.bindings).slice(0, limit));
+                let text = formatRows(
                     rows,
                     `Wynik search_cjeu(${dateFrom ?? "*"}..${dateTo ?? "*"}, type=${docType ?? "ALL"}, query=${keyword ?? "-"}, lang=${lang}):`,
+                    lang,
                 );
+                if (data.incomplete) text += INCOMPLETE_NOTE;
                 return {
                     content: [{ type: "text", text }],
                     structuredContent: {
                         citations: buildCitations(rows, lang),
+                        ...(data.incomplete && { incomplete: true }),
                     },
                 };
             }
@@ -506,23 +532,26 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                         "missing_arg",
                     );
                 }
-                const sparql = searchCjeuByEcliQuery(a.ecli, lang);
+                const sparql = searchCjeuByEcliQuery(a.ecli.trim(), lang);
                 const data = await runSparql(sparql);
-                const rows = data.results.bindings;
+                const rows = await fillMissingTitles(dedupeRows(data.results.bindings));
                 if (rows.length === 0) {
                     return errorResult(
                         `brak orzeczenia CJEU o ECLI '${a.ecli}'. Sprawdz format (ECLI:EU:C:YYYY:NNN) lub zweryfikuj na curia.europa.eu.`,
                         "empty_result",
                     );
                 }
-                const text = formatRows(
+                let text = formatRows(
                     rows,
                     `Wynik search_cjeu_by_ecli(ecli="${a.ecli}", lang=${lang}):`,
+                    lang,
                 );
+                if (data.incomplete) text += INCOMPLETE_NOTE;
                 return {
                     content: [{ type: "text", text }],
                     structuredContent: {
                         citations: buildCitations(rows, lang),
+                        ...(data.incomplete && { incomplete: true }),
                     },
                 };
             }
@@ -538,15 +567,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     typeof a.limit === "number"
                         ? Math.min(50, Math.max(1, Math.floor(a.limit)))
                         : 10;
-                const data = await runGdprhubSearch(a.query, limit);
-                const { citations } = buildGdprhubCitations(data);
-                const text = formatGdprhubRows(
-                    data,
+                const res = await searchGdprhub(a.query, limit);
+                const citations = res.hits.map((h) => ({
+                    title: h.title,
+                    url: gdprhubPageUrl(h.title),
+                    ...(h.snippet && { snippet: h.snippet }),
+                    license: GDPRHUB_LICENSE,
+                    match: h.match,
+                }));
+                const text = formatGdprhubHits(
+                    res,
                     `Wynik search_gdprhub(query="${a.query}", limit=${limit}):`,
                 );
                 return {
                     content: [{ type: "text", text }],
-                    structuredContent: { citations },
+                    structuredContent: {
+                        citations,
+                        fulltext_total_hits: res.fulltextTotal,
+                        fallback_used: res.fallbackUsed,
+                    },
                 };
             }
 

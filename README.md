@@ -2,17 +2,32 @@
 
 ## Installation (one command)
 
-Published on npm + the MCP Registry (`io.github.matematicsolutions/mcp-eu-sparql`). Run without cloning:
+Run straight from GitHub (no npm release needed - `npx` clones the repo and the
+`prepare` script compiles TypeScript on install; Node 18+ and `git` required):
 
 ```bash
-npx -y @matematicsolutions/mcp-eu-sparql
+npx -y github:pwasniowski/mcp-eu-sparql
 ```
 
-MCP client configuration (stdio):
+Claude Desktop (`claude_desktop_config.json`; macOS:
+`~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`):
 
 ```json
-{ "mcpServers": { "mcp-eu-sparql": { "command": "npx", "args": ["-y", "@matematicsolutions/mcp-eu-sparql"] } } }
+{
+  "mcpServers": {
+    "eu-sparql": {
+      "command": "npx",
+      "args": ["-y", "github:pwasniowski/mcp-eu-sparql"]
+    }
+  }
+}
 ```
+
+Claude Code: `claude mcp add eu-sparql -- npx -y github:pwasniowski/mcp-eu-sparql`
+
+Once published to npm under `@legal-link/mcp-eu-sparql`, `npx -y @legal-link/mcp-eu-sparql`
+works the same way. This is a fork of
+[matematicsolutions/mcp-eu-sparql](https://github.com/matematicsolutions/mcp-eu-sparql) (MIT).
 
 (Building from source - below.)
 
@@ -29,18 +44,26 @@ CJEU corpus in Cellar (SPARQL COUNT, 2026-07-08): **34,261 judgments (JUDG),
 
 - **`search_by_celex(celex, lang?)`** - act or judgment by CELEX number
   (e.g. `32016R0679` = GDPR, `62018CJ0311` = Schrems II).
-- **`search_by_date_range(date_from, date_to, document_type?, lang?, limit?)`**
-  - acts within a date range, optionally narrowed to a type (REG / DIR / DEC / RECO / OPIN).
+- **`search_by_date_range(date_from, date_to, document_type?, lang?, limit?, include_corrigenda?)`**
+  - acts within a date range, optionally narrowed to a type (REG / DIR / DEC / RECO / OPIN;
+  REG/DIR/DEC include implementing and delegated acts). Results are deduplicated by CELEX,
+  titled in `lang` with an English (then any-language) fallback that is flagged; corrigenda
+  are excluded unless `include_corrigenda=true`, and labelled `CORRIGENDUM` when included.
 - **`search_cjeu(query?, date_from?, date_to?, document_type?, lang?, limit?)`** -
   judgments (JUDG), orders (ORDER) and Advocate-General opinions (OPIN_AG)
   of the Court of Justice of the EU; optional keyword in the title (parties to the case,
-  case number, keywords of the judgment).
+  keywords of the judgment - served by the Virtuoso full-text index) or a case number
+  (`C-80/11`, `T-354/24` - resolved directly to CELEX).
 - **`search_cjeu_by_ecli(ecli, lang?)`** - CJEU judgment by ECLI
   identifier (e.g. `ECLI:EU:C:2020:559` = Schrems II).
-- **`search_gdprhub(query, limit?)`** - full-text search in
+- **`search_gdprhub(query, limit?)`** - search in
   [GDPRhub](https://gdprhub.eu) (the noyb project wiki): decisions of national
   data-protection authorities across the EU + commentary on GDPR articles. **Content license:
   CC BY-NC-SA 4.0** - flagged in the `license` field of every citation.
+  GDPRhub's own full-text index is currently near-empty (Dec 2026: `Schrems` -> 0 hits,
+  `data` -> 1 of ~5,300 articles), so the tool falls back to matching page titles
+  (authority, case number, parties) and categories (`Article 33 GDPR`, `UODO (Poland)`);
+  each citation says how it matched (`match`).
 
 Every response includes `structuredContent.citations` with the fields `title`, `url`,
 `celex?`, `ecli?`, `publication_date?`, `document_type?`, `snippet?`, `license?` -

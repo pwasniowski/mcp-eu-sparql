@@ -22,7 +22,7 @@ The repo is run by [MateMatic Solutions](https://matematicsolutions.com).
 | Tool | Key parameters | Returns |
 |---|---|---|
 | `search_by_celex` | `celex` (e.g. `32024R1689`, `62018CJ0311`), `lang?` | act/judgment metadata + ECLI (case-law) + citations |
-| `search_by_date_range` | `date_from`, `date_to`, `document_type?` (REG/DIR/DEC/RECO/OPIN), `lang?`, `limit?` | list of acts + citations |
+| `search_by_date_range` | `date_from`, `date_to`, `document_type?` (REG/DIR/DEC/RECO/OPIN), `lang?`, `limit?`, `include_corrigenda?` | list of acts (deduplicated by CELEX) + citations |
 | `search_cjeu` | `query?` (keyword in title), `date_from?`, `date_to?`, `document_type?` (JUDG/ORDER/OPIN_AG), `lang?`, `limit?` | CJEU judgments (CELEX + ECLI) + citations |
 | `search_cjeu_by_ecli` | `ecli` (e.g. `ECLI:EU:C:2020:559`), `lang?` | CJEU judgment (CELEX + date + title) + citations |
 | `search_gdprhub` | `query`, `limit?` | DPA decisions / GDPR commentary (title + url + snippet + `license: CC BY-NC-SA 4.0`) |

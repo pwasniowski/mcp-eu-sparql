@@ -3,6 +3,55 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) +
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-01
+
+Fork `pwasniowski/mcp-eu-sparql`, paczka `@legal-link/mcp-eu-sparql`. Zmiana kontraktu
+`search_by_date_range` (nowy parametr) i opisu `search_gdprhub` - descriptor lock zaktualizowany.
+
+### Fixed
+
+- **`search_gdprhub` zwracal 0 wynikow nawet dla "Schrems"** (przyklad z wlasnego opisu).
+  Przyczyna po stronie GDPRhub: API MediaWiki (`/api.php`) dziala, ale indeks pelnotekstowy
+  wiki jest praktycznie pusty (`list=search`: "Schrems" -> 0, "data" -> 1 na ~5300 artykulow).
+  301 na `https://gdprhub.eu/` to tylko przekierowanie strony glownej na
+  `/index.php/Welcome_to_GDPRhub`. Naprawa: pelny tekst + fallback na dopasowanie TYTULOW
+  stron (lista tytulow z `list=allpages`, cache 6 h w pamieci procesu - to indeks do
+  wyszukiwania, nie cache wynikow) + KATEGORIE (`Article N GDPR`, `UODO (Poland)`), opis strony
+  z `pageprops.description` (zamiast surowego wikitekstu). Citation ma pole `match`.
+- **`search_by_date_range`: duplikaty i brak tytulow.** Sprostowania maja w Cellar typ aktu
+  (np. REG) ORAZ CORRIGENDUM -> dwa wiersze na CELEX. Wiersze sa teraz scalane po CELEX
+  (`dedupeRows`), sprostowania domyslnie pomijane (`include_corrigenda=true` je dolacza,
+  oznaczone "CORRIGENDUM (sprostowanie do aktu typu ...)"), wyniki bez CELEX odrzucane.
+  Tytul: jezyk `lang` -> angielski -> dowolny jezyk (drugi przebieg), fallback oznaczony
+  w tekscie i w `title_language`. `document_type=REG/DIR/DEC` obejmuje akty wykonawcze
+  i delegowane (`*_IMPL`, `*_DEL`).
+- **`search_cjeu` z `query` byl niedeterministyczny**: `FILTER(CONTAINS(...))` to pelny skan,
+  Virtuoso po 30 s zwracal HTTP 206 z NIEPELNYM wynikiem ("Mahagében" raz trafial, raz 0).
+  Teraz indeks `bif:contains` zaweza kandydatow (<1 s), CONTAINS zostaje jako dokladny filtr.
+  Sygnatury spraw (`C-80/11`, `T-354/24`) sa rozwiazywane wprost na CELEX (tytuly Cellar
+  pisza je z U+2011, wiec CONTAINS nie trafial nigdy).
+- Odpowiedz 206/`S1TAT` (wynik niepelny) jest wykrywana i sygnalizowana (`incomplete: true`
+  + ostrzezenie w tekscie) zamiast udawac kompletny wynik.
+- `search_by_celex` dla CELEX przypietego do kilku works (np. `62011CJ0080`, lang=DEU) zwracal
+  wiersz bez tytulu (LIMIT 1 na losowym work). Lookup CELEX/ECLI przez typowany literal
+  `xsd:string` (indeks, ~0,7 s zamiast skanu). `search_cjeu_by_ecli` bez duplikatow.
+- URL EUR-Lex w tekscie odpowiada `lang` (wczesniej zawsze PL).
+
+### Changed
+
+- Paczka `@legal-link/mcp-eu-sparql`, repozytorium `github.com/pwasniowski/mcp-eu-sparql`
+  (package.json, server.json, glama.json, Dockerfile buduje z GitHuba). README: instalacja
+  `npx -y github:pwasniowski/mcp-eu-sparql` + konfiguracja Claude Desktop.
+- `release.yml`: tylko reczne uruchomienie (workflow_dispatch); brak sekretu `NPM_TOKEN` =
+  publikacja npm pominieta z komunikatem, nie blad; rejestr MCP tylko na zadanie.
+- Zaleznosci: `npm audit fix` (hono/@hono/node-server, body-parser, cross-spawn, fast-uri) -> 0.
+
+### Added
+
+- Testy offline: deduplikacja/sprostowania/fallback tytulow/bif:contains/sygnatury
+  (`test/offline.mjs`), dopasowanie GDPRhub (`test/gdprhub.mjs`, w `npm test`); smoke LIVE
+  rozszerzony o zakres dat, "Mahagében", "C-80/11" i tytul DEU.
+
 ## [1.2.1] - 2026-10-13
 
 Aktualizacja zaleznosci (bezpieczenstwo) i bramki przed publikacja. Bez zmian w kodzie serwera i w

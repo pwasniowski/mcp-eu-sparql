@@ -86,6 +86,10 @@ const responses = await callTools([
     [4, "search_cjeu", { document_type: "ORDER", date_from: "2024-01-01", date_to: "2026-07-08", lang: "ENG", limit: 5 }],
     [5, "search_cjeu", { document_type: "OPIN_AG", date_from: "2024-01-01", date_to: "2026-07-08", lang: "ENG", limit: 5 }],
     [6, "search_gdprhub", { query: "Schrems", limit: 5 }],
+    [7, "search_by_date_range", { date_from: "2024-07-01", date_to: "2024-07-31", document_type: "REG", limit: 20 }],
+    [8, "search_cjeu", { query: "Mahagében", limit: 3 }],
+    [9, "search_cjeu", { query: "C-80/11", limit: 3 }],
+    [10, "search_by_celex", { celex: "62011CJ0080", lang: "DEU" }],
 ]);
 
 // 1. RODO po CELEX
@@ -130,6 +134,31 @@ const responses = await callTools([
     assert.ok(c.length >= 1, "GDPRhub: brak wynikow");
     assert.ok(c.every((x) => x.license === "CC BY-NC-SA 4.0"));
     console.log(`ok - search_gdprhub 'Schrems': ${c.length} wynikow (licencja flagowana)`);
+}
+
+// 7. Zakres dat: bez duplikatow CELEX, bez sprostowan, z tytulami
+{
+    const c = citations(responses.get(7));
+    assert.ok(c.length >= 5, "date range: za malo wynikow");
+    const celexes = c.map((x) => x.celex);
+    assert.equal(new Set(celexes).size, celexes.length, "duplikaty CELEX");
+    assert.ok(c.every((x) => x.document_type !== "CORRIGENDUM"), "sprostowanie mimo include_corrigenda=false");
+    assert.ok(c.every((x) => x.title !== x.celex), "wynik bez tytulu");
+    console.log(`ok - search_by_date_range REG 2024-07: ${c.length} unikalnych, z tytulami`);
+}
+// 8-9. Mahagében po slowie i po sygnaturze
+{
+    for (const id of [8, 9]) {
+        const c = citations(responses.get(id));
+        assert.ok(c.some((x) => x.celex === "62011CJ0080"), `id ${id}: brak C-80/11`);
+    }
+    console.log("ok - search_cjeu 'Mahagében' i 'C-80/11' -> 62011CJ0080");
+}
+// 10. Tytul DEU dla CELEX przypietego do kilku works
+{
+    const c = citations(responses.get(10));
+    assert.ok(c[0].title.startsWith("Urteil"), `tytul DEU: ${c[0].title}`);
+    console.log("ok - search_by_celex 62011CJ0080 DEU -> tytul niemiecki");
 }
 
 console.log("\nOK smoke - wszystkie 5 tooli LIVE.");

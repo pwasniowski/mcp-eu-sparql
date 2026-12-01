@@ -1,6 +1,6 @@
 {
-  "package_version": "1.2.0",
-  "toolset_sha256": "7f63664ceff9c5acc15dd9e88d5fcf8e196e8d1d4d217a6b155cd202cb8e9ba4",
+  "package_version": "1.3.0",
+  "toolset_sha256": "98fd8e18768ba09be64c0f31fa438b94b3dbe8960325f70a1a4011e7e8e153bd",
   "tools": {
     "search_by_celex": {
       "sha256": "b8660940b80ac62aa3520fc17523758afcd835da47692cddbcd5fbbf24e02f6c",
@@ -38,7 +38,7 @@
       }
     },
     "search_by_date_range": {
-      "sha256": "5c20c45e9711e207bc2980eed01edecf690bacbda236553f1c503e84777f2681",
+      "sha256": "7464da311b16ff7c7ea55688dbf99f67f0e78428e3ea98bf17b42120e3e8436b",
       "descriptor": {
         "annotations": {
           "destructiveHint": false,
@@ -46,7 +46,7 @@
           "openWorldHint": true,
           "readOnlyHint": true
         },
-        "description": "Znajdz akty prawne UE z zakresu dat (po dacie dokumentu). Opcjonalnie filtruj po typie (REG=rozporzadzenie, DIR=dyrektywa, DEC=decyzja, RECO=zalecenie, OPIN=opinia). Maks. 50 wynikow na zapytanie. Uzyteczne do przegladu aktow z konkretnego okresu legislacyjnego.",
+        "description": "Znajdz akty prawne UE z zakresu dat (po dacie dokumentu). Opcjonalnie filtruj po typie (REG=rozporzadzenie, DIR=dyrektywa, DEC=decyzja, RECO=zalecenie, OPIN=opinia; REG/DIR/DEC obejmuja tez akty wykonawcze i delegowane). Wyniki deduplikowane po CELEX, z tytulem w jezyku lang (fallback EN). Sprostowania (CORRIGENDUM) domyslnie pomijane - include_corrigenda=true je dolacza. Maks. 50 wynikow na zapytanie.",
         "inputSchema": {
           "properties": {
             "date_from": {
@@ -67,6 +67,10 @@
                 "OPIN"
               ],
               "type": "string"
+            },
+            "include_corrigenda": {
+              "description": "true = dolacz sprostowania (CORRIGENDUM), oznaczone w wynikach. Domyslnie false.",
+              "type": "boolean"
             },
             "lang": {
               "description": "ISO 639-3 jezyka tytulow. Domyslnie POL.",
@@ -186,7 +190,7 @@
       }
     },
     "search_gdprhub": {
-      "sha256": "873a81aadfe19c020160a12658f47f107dc1c4fa04ad012cea5f74e8e0de71f3",
+      "sha256": "34ac4e9d03911cb1060f41bfa5bf555176d1d643e7fa6d8d1c6223d63b7279ce",
       "descriptor": {
         "annotations": {
           "destructiveHint": false,
@@ -194,7 +198,7 @@
           "openWorldHint": true,
           "readOnlyHint": true
         },
-        "description": "Pelnotekstowe wyszukiwanie w GDPRhub (gdprhub.eu) - wiki projektu noyb agregujaca decyzje krajowych organow ochrony danych (DPA) z calej UE oraz komentarze do artykulow RODO. Zwraca tytul, snippet i URL strony. Licencja tresci: CC BY-NC-SA 4.0 (pole license w kazdej citation).",
+        "description": "Wyszukiwanie w GDPRhub (gdprhub.eu) - wiki projektu noyb agregujaca decyzje krajowych organow ochrony danych (DPA) z calej UE oraz komentarze do artykulow RODO. Pelny tekst (gdy indeks GDPRhub dziala) + dopasowanie po tytulach stron (organ, sygnatura, strony sprawy) + kategorie ('Article 33 GDPR', 'UODO (Poland)'). Zwraca tytul, opis, URL i rodzaj dopasowania (match). Licencja tresci: CC BY-NC-SA 4.0 (pole license).",
         "inputSchema": {
           "properties": {
             "limit": {
@@ -204,7 +208,7 @@
               "type": "number"
             },
             "query": {
-              "description": "Zapytanie pelnotekstowe, np. 'Schrems', 'UODO fine', 'Article 33 notification'.",
+              "description": "Nazwa strony/organu, sygnatura lub artykul RODO, np. 'Schrems', 'C-311/18', 'UODO', 'Article 33'.",
               "type": "string"
             }
           },

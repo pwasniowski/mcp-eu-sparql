@@ -1,6 +1,9 @@
 name: release
 
-# Publish to npm + MCP Registry on version tag (e.g. `git tag v1.1.1 && git push origin v1.1.1`).
+# Publish to npm + MCP Registry - MANUAL DISPATCH ONLY (Actions -> release -> Run workflow).
+# Fork pwasniowski/mcp-eu-sparql: no automatic publish on tags. Without the NPM_TOKEN
+# secret the npm step is skipped (with a notice) instead of failing the run, and the
+# MCP Registry step runs only when explicitly requested.
 #
 # NPM AUTH — first publish of a brand-new scoped package:
 #   npm trusted publishing (OIDC) is configured in the settings of an ALREADY-EXISTING
@@ -11,10 +14,16 @@ name: release
 # Requires Node >= 22.14.0 and npm CLI >= 11.5.1.
 
 on:
-  push:
-    tags:
-      - "v*"
-  workflow_dispatch: {}   # manual re-run of the MCP Registry publish without bumping the package version
+  workflow_dispatch:
+    inputs:
+      publish_npm:
+        description: "Publish the package to npm (requires the NPM_TOKEN secret)"
+        type: boolean
+        default: true
+      publish_registry:
+        description: "Register server.json in the MCP Registry"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,9 +31,10 @@ permissions:
 
 jobs:
   build-and-publish-npm:
-    if: github.event_name == 'push'   # only on a version tag; skipped on manual dispatch
+    if: inputs.publish_npm
     runs-on: ubuntu-latest
-    environment: npm
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,19 +59,27 @@ jobs:
           npm run test:package-gate
           npm run test:package
 
-      # 2026-07-10: reverted to granular NPM_TOKEN (org secret refreshed with a
-      # 2FA-bypass token scoped to the matematicsolutions org). --provenance
+      # 2026-07-10 (upstream): reverted to a granular NPM_TOKEN (2FA-bypass
+      # automation token). --provenance
       # dropped: a `npm install -g npm@latest` step corrupted the bundled
       # sigstore module (MODULE_NOT_FOUND 'sigstore') on the runner image.
       - name: Publish to npm (granular token)
-        run: npm publish --access public
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN secret not set - skipping npm publish (gates passed)."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          npm publish --access public
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
   publish-mcp-registry:
     needs: build-and-publish-npm
-    # run after a successful npm publish, OR standalone on manual dispatch
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.build-and-publish-npm.result == 'success')
+    # only when requested; after npm publish when that job ran
+    if: always() && inputs.publish_registry && needs.build-and-publish-npm.result != 'failure' 
     runs-on: ubuntu-latest
     permissions:
       contents: read

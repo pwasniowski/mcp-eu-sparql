@@ -25,6 +25,54 @@ export const RESOURCE_TYPES: Record<string, string> = {
 // Typy case-law CJEU dostepne w search_cjeu (wyrok / postanowienie / opinia AG).
 export const CJEU_TYPES = ["JUDG", "ORDER", "OPIN_AG"] as const;
 
+const RT = "http://publications.europa.eu/resource/authority/resource-type/";
+
+// Rodziny typow dla search_by_date_range. Cellar rozroznia akty wykonawcze i
+// delegowane osobnymi typami (REG_IMPL, REG_DEL, ...), wiec filtr "REG" na samym
+// .../REG gubil rozporzadzenia wykonawcze/delegowane - a lapal sprostowania, ktore
+// Cellar oznacza JEDNOCZESNIE jako REG i CORRIGENDUM (zrodlo duplikatow).
+export const TYPE_FAMILIES: Record<string, string[]> = {
+    REG: ["REG", "REG_IMPL", "REG_DEL"],
+    DIR: ["DIR", "DIR_IMPL", "DIR_DEL"],
+    DEC: ["DEC", "DEC_IMPL", "DEC_DEL"],
+    RECO: ["RECO"],
+    OPIN: ["OPIN"],
+};
+
+export function typeFamilyUris(short: string): string[] | null {
+    const fam = TYPE_FAMILIES[short];
+    return fam ? fam.map((t) => RT + t) : null;
+}
+
+export const CORRIGENDUM_URI = RT + "CORRIGENDUM";
+
+// Tytul w jezyku `lang` + (gdy lang != ENG) angielski jako fallback (?titleEn).
+// Polskie (i inne) tytuly bywaja nieobecne w Cellar - wtedy wynik byl bez tytulu.
+export function titleOptionals(lang: string): string {
+    const safeLang = sparqlEscape(lang);
+    const main = `OPTIONAL {
+    ?expr cdm:expression_belongs_to_work ?work ;
+          cdm:expression_uses_language ?lang ;
+          cdm:expression_title ?title .
+    ?lang dc:identifier "${safeLang}" .
+  }`;
+    if (lang === "ENG") return main;
+    return `${main}
+  OPTIONAL {
+    ?exprEn cdm:expression_belongs_to_work ?work ;
+            cdm:expression_uses_language ?langEn ;
+            cdm:expression_title ?titleEn .
+    ?langEn dc:identifier "ENG" .
+  }`;
+}
+
+// Cellar zwraca jeden wiersz na kombinacje (typ x tytul x ...), a jeden CELEX
+// bywa przypiety do kilku works - dedup robimy po stronie JS (format.ts
+// dedupeRows), wiec SPARQL pobiera zapas wierszy.
+export function rawRowLimit(limit: number): number {
+    return Math.min(250, Math.max(limit * 5, 20));
+}
+
 export function sparqlEscape(value: string): string {
     // Eskapuj cudzyslowy w SPARQL - tylko " i \ wymagaja escape'u.
     return value.replace(/["\\]/g, "\\$&");
@@ -32,58 +80,68 @@ export function sparqlEscape(value: string): string {
 
 export function searchByCelexQuery(celex: string, lang: string): string {
     const safeCelex = sparqlEscape(celex);
-    const safeLang = sparqlEscape(lang);
+    // CELEX w Cellar to literal xsd:string. Typowany literal w VALUES trafia w
+    // indeks (~0,7 s); FILTER(STR(?celex) = ...) skanowal (do ~50 s).
     return `${PREFIXES}
-SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title
+SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title ?titleEn
 WHERE {
+  VALUES ?celex { "${safeCelex}"^^xsd:string }
   ?work cdm:resource_legal_id_celex ?celex .
-  FILTER(STR(?celex) = "${safeCelex}")
   OPTIONAL { ?work cdm:case-law_ecli ?ecli }
   OPTIONAL { ?work cdm:work_date_document ?date }
   OPTIONAL { ?work cdm:work_has_resource-type ?type }
-  OPTIONAL {
-    ?expr cdm:expression_belongs_to_work ?work ;
-          cdm:expression_uses_language ?lang ;
-          cdm:expression_title ?title .
-    ?lang dc:identifier "${safeLang}" .
-  }
+  ${titleOptionals(lang)}
 }
-LIMIT 1
+LIMIT 50
 `;
 }
 
 export function searchByDateRangeQuery(
     dateFrom: string,
     dateTo: string,
-    typeUri: string | null,
+    typeUris: string[] | string | null,
     lang: string,
     limit: number,
+    includeCorrigenda: boolean = false,
 ): string {
     const safeFrom = sparqlEscape(dateFrom);
     const safeTo = sparqlEscape(dateTo);
-    const safeLang = sparqlEscape(lang);
-    const typeFilter = typeUri
-        ? `?work cdm:work_has_resource-type <${typeUri}> .`
+    const uris = typeUris === null ? [] : Array.isArray(typeUris) ? typeUris : [typeUris];
+    const typeFilter = uris.length
+        ? `?work cdm:work_has_resource-type ?ft .
+  FILTER(?ft IN (${uris.map((u) => `<${u}>`).join(", ")}))`
         : "";
+    // Sprostowania (CORRIGENDUM) maja w Cellar rowniez typ aktu, ktory prostuja
+    // (np. REG) - bez tego filtra wracaly jako duplikaty "REG" + "CORRIGENDUM".
+    const corrFilter = includeCorrigenda
+        ? ""
+        : `FILTER NOT EXISTS { ?work cdm:work_has_resource-type <${CORRIGENDUM_URI}> }`;
+    // CELEX wymagany: bez niego wynik nie jest cytowalny (projekty "…/…" itp.).
     return `${PREFIXES}
-SELECT DISTINCT ?work ?celex ?date ?type ?title
+SELECT DISTINCT ?work ?celex ?date ?type ?title ?titleEn
 WHERE {
   ${typeFilter}
   ?work cdm:work_date_document ?date .
-  OPTIONAL { ?work cdm:resource_legal_id_celex ?celex }
-  OPTIONAL { ?work cdm:work_has_resource-type ?type }
-  OPTIONAL {
-    ?expr cdm:expression_belongs_to_work ?work ;
-          cdm:expression_uses_language ?lang ;
-          cdm:expression_title ?title .
-    ?lang dc:identifier "${safeLang}" .
-  }
   FILTER (?date >= "${safeFrom}"^^xsd:date && ?date <= "${safeTo}"^^xsd:date)
+  ?work cdm:resource_legal_id_celex ?celex .
   FILTER NOT EXISTS { ?work cdm:do_not_index "true"^^xsd:boolean }
+  ${corrFilter}
+  OPTIONAL { ?work cdm:work_has_resource-type ?type }
+  ${titleOptionals(lang)}
 }
-ORDER BY DESC(?date)
-LIMIT ${limit}
+ORDER BY DESC(?date) ?celex
+LIMIT ${rawRowLimit(limit)}
 `;
+}
+
+// Wyrazenie dla bif:contains (Virtuoso free-text): slowa >= 3 znaki (litery/
+// cyfry) polaczone AND. Inne znaki (cudzyslowy, apostrofy) odpadaja, wiec
+// wyrazenie jest bezpieczne w literale SPARQL '...'. null = brak sensownych
+// slow -> zostaje sam skan CONTAINS.
+export function freeTextExpression(keyword: string): string | null {
+    const words = (keyword.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length >= 3);
+    if (words.length === 0) return null;
+    return [...new Set(words)].slice(0, 8).map((w) => `"${w}"`).join(" AND ");
 }
 
 export function searchCjeuQuery(
@@ -104,21 +162,21 @@ export function searchCjeuQuery(
         .map((t) => `<${RESOURCE_TYPES[t]}>`)
         .join(", ");
     // Keyword przeszukuje tytul ekspresji (tytul CJEU zawiera strony, sygnature
-    // sprawy i slowa kluczowe wyroku) - tytul przestaje byc OPTIONAL.
+    // i slowa kluczowe wyroku) - tytul przestaje byc OPTIONAL.
+    // Sam FILTER(CONTAINS(...)) to pelny skan tytulow: przy timeout=30 s Virtuoso
+    // zwraca HTTP 206 z NIEPELNYM wynikiem ("anytime query"), wiec "Mahagében"
+    // raz trafial, raz dawal 0. Indeks pelnotekstowy (bif:contains) zaweza
+    // kandydatow w <1 s; CONTAINS zostaje jako dokladny (podciagowy) filtr.
+    const ftExpr = keyword ? freeTextExpression(keyword) : null;
     const titleBlock = keyword
         ? `?expr cdm:expression_belongs_to_work ?work ;
         cdm:expression_uses_language ?lang ;
         cdm:expression_title ?title .
-  ?lang dc:identifier "${safeLang}" .
+  ?lang dc:identifier "${safeLang}" .${ftExpr ? `\n  ?title bif:contains '${ftExpr}' .` : ""}
   FILTER(CONTAINS(LCASE(STR(?title)), "${sparqlEscape(keyword.toLowerCase())}"))`
-        : `OPTIONAL {
-    ?expr cdm:expression_belongs_to_work ?work ;
-          cdm:expression_uses_language ?lang ;
-          cdm:expression_title ?title .
-    ?lang dc:identifier "${safeLang}" .
-  }`;
+        : titleOptionals(lang);
     return `${PREFIXES}
-SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title
+SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title ?titleEn
 WHERE {
   ?work cdm:work_has_resource-type ?type .
   FILTER(?type IN (${typeUris}))
@@ -130,32 +188,89 @@ WHERE {
   FILTER NOT EXISTS { ?work cdm:do_not_index "true"^^xsd:boolean }
 }
 ORDER BY DESC(?date)
-LIMIT ${limit}
+LIMIT ${rawRowLimit(limit)}
 `;
 }
 
 export function searchCjeuByEcliQuery(ecli: string, lang: string): string {
-    // ECLI w Cellar to literal typu xsd:string - rowanie przez STR(),
-    // golym literalem "..." nie zmatchuje (zweryfikowane live 2026-07-08).
+    // ECLI w Cellar to literal typu xsd:string - golym literalem "..." nie
+    // zmatchuje (zweryfikowane live 2026-07-08). Typowany literal w VALUES
+    // trafia w indeks; STR(?ecli) = "..." w FILTER dzialalo, ale skanowalo.
     const safeEcli = sparqlEscape(ecli);
-    const safeLang = sparqlEscape(lang);
     const typeUris = CJEU_TYPES.map((t) => `<${RESOURCE_TYPES[t]}>`).join(", ");
     return `${PREFIXES}
-SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title
+SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title ?titleEn
 WHERE {
+  VALUES ?ecli { "${safeEcli}"^^xsd:string }
   ?work cdm:case-law_ecli ?ecli .
-  FILTER(STR(?ecli) = "${safeEcli}")
   ?work cdm:work_has_resource-type ?type .
   FILTER(?type IN (${typeUris}))
   OPTIONAL { ?work cdm:resource_legal_id_celex ?celex }
   OPTIONAL { ?work cdm:work_date_document ?date }
-  OPTIONAL {
-    ?expr cdm:expression_belongs_to_work ?work ;
-          cdm:expression_uses_language ?lang ;
-          cdm:expression_title ?title .
-    ?lang dc:identifier "${safeLang}" .
-  }
+  ${titleOptionals(lang)}
 }
-LIMIT 5
+LIMIT 50
+`;
+}
+
+// Drugi przebieg: tytul w DOWOLNYM jezyku dla CELEX-ow, ktore nie maja tytulu
+// ani w jezyku zadanym, ani po angielsku (typowe dla sprostowan publikowanych
+// tylko w czesci wersji jezykowych).
+export function anyLanguageTitlesQuery(celexes: string[]): string {
+    const values = celexes.map((c) => `"${sparqlEscape(c)}"^^xsd:string`).join(" ");
+    return `${PREFIXES}
+SELECT DISTINCT ?celex ?langId ?title
+WHERE {
+  VALUES ?celex { ${values} }
+  ?work cdm:resource_legal_id_celex ?celex .
+  ?expr cdm:expression_belongs_to_work ?work ;
+        cdm:expression_uses_language ?l ;
+        cdm:expression_title ?title .
+  ?l dc:identifier ?langId .
+}
+LIMIT ${Math.min(2000, celexes.length * 30)}
+`;
+}
+
+// Sygnatura sprawy ("C-80/11", "T-354/24", "C‑311/18" z twardym myslnikiem)
+// -> kandydaci CELEX (wyrok / postanowienie / opinia AG). Tytuly w Cellar pisza
+// sygnatury z U+2011, wiec CONTAINS("c-80/11") nie trafial nigdy, a skan konczyl
+// sie timeoutem. Lookup po CELEX trafia w indeks.
+export function caseNumberCelexCandidates(
+    query: string,
+    documentType: string | null = null,
+): string[] | null {
+    const m = query
+        .trim()
+        .match(/^(?:sprawa\s+|case\s+)?([CT])\s*[-\u2010\u2011\u2013]\s*(\d{1,4})\s*\/\s*(\d{2}|\d{4})$/i);
+    if (!m) return null;
+    const court = m[1].toUpperCase();
+    const num = m[2].padStart(4, "0");
+    let year = m[3];
+    if (year.length === 2) year = (Number(year) > 50 ? "19" : "20") + year;
+    const codes =
+        court === "C"
+            ? { JUDG: ["CJ"], ORDER: ["CO"], OPIN_AG: ["CC"] }
+            : { JUDG: ["TJ"], ORDER: ["TO"], OPIN_AG: [] as string[] };
+    const pick = documentType
+        ? (codes as Record<string, string[]>)[documentType] ?? []
+        : Object.values(codes).flat();
+    return pick.map((c) => `6${year}${c}${num}`);
+}
+
+export function searchByCelexListQuery(celexes: string[], lang: string): string {
+    const values = celexes.map((c) => `"${sparqlEscape(c)}"^^xsd:string`).join(" ");
+    return `${PREFIXES}
+SELECT DISTINCT ?work ?celex ?ecli ?date ?type ?title ?titleEn
+WHERE {
+  VALUES ?celex { ${values} }
+  ?work cdm:resource_legal_id_celex ?celex .
+  OPTIONAL { ?work cdm:case-law_ecli ?ecli }
+  OPTIONAL { ?work cdm:work_date_document ?date }
+  OPTIONAL { ?work cdm:work_has_resource-type ?type }
+  ${titleOptionals(lang)}
+}
+ORDER BY DESC(?date)
+LIMIT 200
 `;
 }
